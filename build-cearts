@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# スクリプトのあるディレクトリ基準で処理
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+DOMAINS_FILE="${SCRIPT_DIR}/domains.txt"
+OUTPUT_DIR="${SCRIPT_DIR}/certs"
+
+# ドメインリスト存在チェック
+if [[ ! -f "${DOMAINS_FILE}" ]]; then
+  echo "Error: ${DOMAINS_FILE} not found" >&2
+  exit 1
+fi
+
+# 配列に読み込み（コメント・空行・CRLF除去）
+DOMAINS=()
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="${line%$'\r'}"             # CR除去 (Windows対策)
+  line="${line%%#*}"               # #以降削除
+  line="$(echo -n "$line" | awk '{$1=$1; print}')"  # 前後空白除去
+  [[ -z "$line" ]] && continue
+  DOMAINS+=("$line")
+done < "${DOMAINS_FILE}"
+
+OUTPUT_DIR=certs
+mkdir -p "${OUTPUT_DIR}"
+
+for DOMAIN in "${DOMAINS[@]}"; do
+  echo "=== Generating wildcard cert for *.${DOMAIN} ==="
+
+  CN="*.${DOMAIN}"
+  CONF="${OUTPUT_DIR}/${DOMAIN}.cnf"
+
+  cat > "${CONF}" <<EOF
+[req]
+default_bits       = 2048
+prompt             = no
+distinguished_name = req_distinguished_name
+req_extensions     = v3_req
+
+[req_distinguished_name]
+CN = ${CN}
+
+[v3_req]
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+subjectAltName = @alt_names
+
+[alt_names]
+DNS.1 = ${DOMAIN}
+DNS.2 = *.${DOMAIN}
+EOF
+
+  # 鍵生成、CSR＆証明書生成
+  KEY="${OUTPUT_DIR}/${DOMAIN}.key"
+  CSR="${OUTPUT_DIR}/${DOMAIN}.csr"
+  CRT="${OUTPUT_DIR}/${DOMAIN}.crt"
+
+  openssl genrsa -out "${KEY}" 2048
+  openssl req -new -key "${KEY}" -out "${CSR}" -config "${CONF}"
+  openssl x509 -req -in "${CSR}" -signkey "${KEY}" -out "${CRT}" \
+    -days 365 -extensions v3_req -extfile "${CONF}"
+
+  echo "Generated: ${KEY}, ${CRT}"
+  rm -f "${CSR}" "${CONF}"
+done
+
+echo "✅ All certificates have been generated in '${OUTPUT_DIR}'."

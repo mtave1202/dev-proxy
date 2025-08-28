@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 設定
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+DOMAINS_FILE="${SCRIPT_DIR}/domains.txt"
+OUTPUT_DIR="${SCRIPT_DIR}/certs"
+DAYS_BEFORE_RENEW="${DAYS_BEFORE_RENEW:-30}"   # 何日前から更新するか（既定:30日）
+SECS=$((DAYS_BEFORE_RENEW * 86400))
+
+quiet=false
+while getopts "q" opt; do
+  case "$opt" in
+    q) quiet=true ;;
+  esac
+done
+
+log() { $quiet || echo "$@"; }
+
+# ドメイン一覧を読み込み
+if [[ ! -f "${DOMAINS_FILE}" ]]; then
+  echo "Error: ${DOMAINS_FILE} not found" >&2
+  exit 1
+fi
+
+DOMAINS=()
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="${line%$'\r'}"
+  line="${line%%#*}"
+  line="$(echo -n "$line" | awk '{$1=$1; print}')"
+  [[ -z "$line" ]] && continue
+  DOMAINS+=("$line")
+done < "${DOMAINS_FILE}"
+
+mkdir -p "${OUTPUT_DIR}"
+
+changed=false
+
+gen_cert() {
+  local domain="$1"
+  local cn="*.${domain}"
+  local conf="${OUTPUT_DIR}/${domain}.cnf"
+  cat > "${conf}" <<EOF
+[req]
+default_bits       = 2048
+prompt             = no
+distinguished_name = req_distinguished_name
+req_extensions     = v3_req
+
+[req_distinguished_name]
+CN = ${cn}
+
+[v3_req]
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+subjectAltName = @alt_names
+
+[alt_names]
+DNS.1 = ${domain}
+DNS.2 = *.${domain}
+EOF
+
+  local key="${OUTPUT_DIR}/${domain}.key"
+  local csr="${OUTPUT_DIR}/${domain}.csr"
+  local crt="${OUTPUT_DIR}/${domain}.crt"
+
+  openssl genrsa -out "${key}" 2048 >/dev/null 2>&1
+  openssl req -new -key "${key}" -out "${csr}" -config "${conf}" >/dev/null 2>&1
+  openssl x509 -req -in "${csr}" -signkey "${key}" -out "${crt}" \
+    -days 365 -extensions v3_req -extfile "${conf}" >/dev/null 2>&1
+
+  rm -f "${csr}" "${conf}"
+  changed=true
+  log "🔁 Reissued: ${crt}"
+}
+
+needs_renew() {
+  local crt="$1"
+  # 証明書がない → 要発行
+  [[ ! -f "$crt" ]] && return 0
+  # 期限まで SECS 秒以上残っているなら 0（更新不要）、残ってなければ 1 を返す
+  # → ここでは「更新が必要なら非0」を取りたいので反転する
+  if openssl x509 -checkend "$SECS" -noout -in "$crt" >/dev/null 2>&1; then
+    return 1  # まだ有効（更新不要）
+  else
+    return 0  # 有効期限が近い（更新要）
+  fi
+}
+
+for domain in "${DOMAINS[@]}"; do

@@ -1,0 +1,68 @@
+# ==============================
+# OS / 環境依存ファイル
+# ==============================
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Linux
+*~
+
+# ==============================
+# IDE / Editor
+# ==============================
+# VSCode
+.vscode/
+.history/
+
+# JetBrains (IntelliJ, PhpStorm, PyCharm, etc.)
+.idea/
+*.iml
+
+# Eclipse
+.project
+.classpath
+.settings/
+
+# ==============================
+# Docker
+# ==============================
+*.pid
+*.seed
+*.pid.lock
+docker-compose.override.yml
+.docker/
+.dockerignore
+
+# ==============================
+# Misc
+# ==============================
+# Environment / Secrets
+.env
+.env.*
+!.env.example
+
+# Coverage / Reports
+coverage/
+*.lcov
+*.coverage
+reports/
+
+# Temporary
+tmp/
+temp/
+.cache/
+
+# ==============================
+# other
+# ==============================
+domains.txt
+certs/*
+!cearts/.gitkeep

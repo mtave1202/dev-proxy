@@ -1,0 +1,61 @@
+services:
+  # 起動時に一度だけ更新チェック＆発行
+  certs-init:
+    image: alpine:3.20
+    working_dir: /work
+    volumes:
+      - .:/work
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "chmod +x ./renew-certs &&
+       ./renew-certs &&
+       exit 0"
+    # compose v3 では起動順序の厳密制御は限定的だが、
+    # 少なくとも 'nginx-proxy' より先に開始する意図を示す
+    # （nginx-proxy 側は後述のウォッチャでリロードされる）
+  
+  nginx-proxy:
+    image: jwilder/nginx-proxy
+    container_name: dev-proxy
+    restart: unless-stopped
+    depends_on:
+      - certs-init
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/tmp/docker.sock:ro
+      - ./certs:/etc/nginx/certs:ro
+    networks:
+      - shared-net
+
+  # 稼働中も12時間ごとにチェック→必要あれば再発行＆nginxリロード
+  certs-watch:
+    image: alpine:3.20
+    working_dir: /work
+    depends_on:
+      - nginx-proxy
+    volumes:
+      - .:/work
+      - /var/run/docker.sock:/var/run/docker.sock  # nginx リロード用（docker exec）
+    environment:
+      - DAYS_BEFORE_RENEW=30
+    entrypoint: ["/bin/sh", "-c"]
+    command: >
+      "chmod +x ./renew-certs &&
+       while :; do
+         CHANGED=0;
+         OUT=$(./renew-certs -q || true); echo \"$OUT\";
+         echo \"$OUT\" | grep -q 'Certificates updated' && CHANGED=1;
+         if [ \"$CHANGED\" = \"1\" ]; then
+           echo 'Reloading nginx-proxy...';
+           docker exec dev-proxy nginx -s reload || true;
+         fi;
+         sleep 12h;
+       done"
+    restart: unless-stopped
+
+networks:
+  shared-net:
+    external: true
+    name: shared-net
