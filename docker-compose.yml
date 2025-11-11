@@ -45,9 +45,9 @@ services:
       "chmod +x ./renew-certs &&
        while :; do
          CHANGED=0;
-         OUT=$(./renew-certs -q || true); echo \"$OUT\";
-         echo \"$OUT\" | grep -q 'Certificates updated' && CHANGED=1;
-         if [ \"$CHANGED\" = \"1\" ]; then
+         OUT=$$(./renew-certs -q || true); echo \"$$OUT\";
+         echo \"$$OUT\" | grep -q 'Certificates updated' && CHANGED=1;
+         if [ \"$$CHANGED\" = \"1\" ]; then
            echo 'Reloading nginx-proxy...';
            docker exec dev-proxy nginx -s reload || true;
          fi;

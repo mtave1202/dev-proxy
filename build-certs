@@ -1,0 +1,108 @@
+#!/bin/sh
+set -eu
+
+# スクリプトのあるディレクトリ基準で処理
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+DOMAINS_FILE="${SCRIPT_DIR}/domains.txt"
+OUTPUT_DIR="${SCRIPT_DIR}/certs"
+
+# ドメインリスト存在チェック
+if [ ! -f "${DOMAINS_FILE}" ]; then
+  echo "Error: ${DOMAINS_FILE} not found" >&2
+  exit 1
+fi
+
+mkdir -p "${OUTPUT_DIR}"
+
+# ローカルCAの設定（certsディレクトリとは別に保存）
+CA_DIR="${SCRIPT_DIR}/ca"
+mkdir -p "${CA_DIR}"
+CA_KEY="${CA_DIR}/ca.key"
+CA_CRT="${CA_DIR}/ca.crt"
+CA_CONF="${CA_DIR}/ca.cnf"
+
+# ローカルCAを作成（存在しない場合）
+if [ ! -f "${CA_CRT}" ] || [ ! -f "${CA_KEY}" ]; then
+  echo "🔐 Creating local CA..."
+
+  cat > "${CA_CONF}" <<EOF
+[req]
+default_bits       = 2048
+prompt             = no
+distinguished_name = req_distinguished_name
+x509_extensions    = v3_ca
+
+[req_distinguished_name]
+CN = Local Development CA
+O = Local Development
+C = JP
+
+[v3_ca]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always,issuer:always
+EOF
+
+  openssl genrsa -out "${CA_KEY}" 2048
+  openssl req -new -x509 -key "${CA_KEY}" -out "${CA_CRT}" \
+    -days 3650 -config "${CA_CONF}"
+  rm -f "${CA_CONF}"
+
+  echo "✅ CA created: ${CA_CRT}"
+  echo "   Please trust this CA certificate in your system/browser to avoid warnings."
+fi
+
+# ドメイン一覧を処理（配列の代わりに直接処理）
+while IFS= read -r line || [ -n "$line" ]; do
+  # CR除去（Windows対策）
+  line=$(printf '%s\n' "$line" | tr -d '\r')
+  # #以降削除
+  line="${line%%#*}"
+  # 前後空白除去
+  line=$(echo "$line" | awk '{$1=$1; print}')
+  # 空行をスキップ
+  [ -z "$line" ] && continue
+  
+  DOMAIN="$line"
+  echo "=== Generating wildcard cert for *.${DOMAIN} ==="
+
+  CN="*.${DOMAIN}"
+  CONF="${OUTPUT_DIR}/${DOMAIN}.cnf"
+
+  cat > "${CONF}" <<EOF
+[req]
+default_bits       = 2048
+prompt             = no
+distinguished_name = req_distinguished_name
+req_extensions     = v3_req
+
+[req_distinguished_name]
+CN = ${CN}
+
+[v3_req]
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+subjectAltName = @alt_names
+
+[alt_names]
+DNS.1 = ${DOMAIN}
+DNS.2 = *.${DOMAIN}
+EOF
+
+  # 鍵生成、CSR＆証明書生成（CAで署名）
+  KEY="${OUTPUT_DIR}/${DOMAIN}.key"
+  CSR="${OUTPUT_DIR}/${DOMAIN}.csr"
+  CRT="${OUTPUT_DIR}/${DOMAIN}.crt"
+
+  openssl genrsa -out "${KEY}" 2048
+  openssl req -new -key "${KEY}" -out "${CSR}" -config "${CONF}"
+  openssl x509 -req -in "${CSR}" -CA "${CA_CRT}" -CAkey "${CA_KEY}" \
+    -CAcreateserial -out "${CRT}" -days 365 \
+    -extensions v3_req -extfile "${CONF}"
+
+  echo "Generated: ${KEY}, ${CRT}"
+  rm -f "${CSR}" "${CONF}" "${OUTPUT_DIR}/*.srl" 2>/dev/null || true
+done < "${DOMAINS_FILE}"
+
+echo "✅ All certificates have been generated in '${OUTPUT_DIR}'."

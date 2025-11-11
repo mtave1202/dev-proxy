@@ -65,4 +65,5 @@ temp/
 # ==============================
 domains.txt
 certs/*
-!cearts/.gitkeep
+!certs/.gitkeep
+ca/

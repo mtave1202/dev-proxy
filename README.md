@@ -73,15 +73,21 @@ fuga.local
 
 ```
 certs/
+├── ca.crt              # ローカルCA証明書（システムに信頼させる）
+├── ca.key              # ローカルCA秘密鍵（機密情報）
 ├── example.local.crt
 ├── example.local.key
-├── hoge.local.key
+├── hoge.local.crt
 ├── hoge.local.key
 └── ...
 ```
 
-- 証明書は 365 日有効の自己署名証明書です。
+**注意**: `ca.crt`と`ca.key`はnginx-proxyでは使用されません（ドメイン証明書の署名にのみ使用）。  
+nginx-proxyは`<domain>.crt`と`<domain>.key`のペアのみを自動検出します。
+
+- 証明書は 365 日有効で、ローカルCA（認証局）によって署名されています。
 - サブドメインでも利用できるよう `*.domain.local` の SAN を含めています。
+- 初回実行時に `certs/ca.crt`（ローカルCA証明書）が自動生成されます。
 
 ---
 
@@ -194,20 +200,126 @@ services:
 
 ---
 
-### 6. Windows に証明書を登録する
+### 6. CA証明書をシステムに信頼させる
 
-生成した自己署名証明書を Windows のルート証明書ストアに追加すると、ブラウザの警告を回避できます。  
+生成されたローカルCA証明書（`certs/ca.crt`）をシステムに信頼させることで、  
+すべてのドメイン証明書が自動的に信頼され、ブラウザの警告を回避できます。
+
+**重要**: 以前に個別のドメイン証明書（例：`franken.work.local.crt`など）を登録していた場合は、  
+先に削除してから新しいCA証明書を登録することを推奨します。
+
+#### Windows の場合
+
+##### 古い証明書の削除（以前に個別証明書を登録していた場合）
+
+1. `certlm.msc`（証明書管理）を開く（管理者権限で実行）
+2. 「信頼されたルート証明機関」→「証明書」を展開
+3. 以前に登録した個別のドメイン証明書（例：`*.franken.work.local`など）を探す
+4. 該当する証明書を右クリック→「削除」
+
+または、PowerShellで削除:
+```powershell
+# 登録済みの証明書を確認
+Get-ChildItem -Path Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*work.local*" }
+
+# 特定の証明書を削除（サムプリントを指定）
+# certutil -delstore "Root" <サムプリント>
+```
+
+##### 新しいCA証明書の登録
 
 管理者 PowerShell を開き、以下のコマンドを実行してください。
 
 ```powershell
-certutil -addstore -f "Root" <path>\<作成したCRT>.crt
+certutil -addstore -f "Root" <path>\certs\ca.crt
+```
+
+例:
+```powershell
+certutil -addstore -f "Root" C:\path\to\dev-proxy\certs\ca.crt
+```
+
+##### CA証明書の削除
+
+CA証明書を削除するには、以下のいずれかの方法を使用できます。
+
+**方法1: certlm.msc（証明書管理）を使用**
+
+1. `certlm.msc` を開く（管理者権限で実行）
+2. 「信頼されたルート証明機関」→「証明書」を展開
+3. 「Local Development CA」または「CN = Local Development CA」という証明書を探す
+4. 該当する証明書を右クリック→「削除」
+
+**方法2: PowerShellで削除**
+
+```powershell
+# 登録済みのCA証明書を確認
+Get-ChildItem -Path Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*Local Development CA*" }
+
+# サムプリントを取得して削除
+$cert = Get-ChildItem -Path Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*Local Development CA*" }
+if ($cert) {
+    certutil -delstore "Root" $cert.Thumbprint
+}
+```
+
+**方法3: certutilで直接削除（サムプリントが分かっている場合）**
+
+```powershell
+# サムプリントを確認
+certutil -store "Root" | Select-String -Pattern "Local Development CA" -Context 5
+
+# サムプリントを指定して削除
+certutil -delstore "Root" <サムプリント>
+```
+
+#### Linux / WSL の場合
+
+##### Chrome / Chromium / Edge
+
+1. CA証明書をPEM形式でコピー:
+```bash
+sudo cp certs/ca.crt /usr/local/share/ca-certificates/local-dev-ca.crt
+sudo update-ca-certificates
+```
+
+2. ブラウザを再起動してください。
+
+##### Firefox
+
+Firefoxは独自の証明書ストアを使用するため、別途設定が必要です。
+
+1. Firefoxを起動し、`about:preferences#privacy` にアクセス
+2. 「証明書」セクションで「証明書を表示」をクリック
+3. 「認証局証明書」タブを選択
+4. 「インポート」をクリック
+5. `certs/ca.crt` を選択してインポート
+6. 「この認証局による Web サイトの識別を信頼する」にチェックを入れて「OK」
+
+##### システム全体（推奨）
+
+Debian/Ubuntu系:
+```bash
+sudo cp certs/ca.crt /usr/local/share/ca-certificates/local-dev-ca.crt
+sudo update-ca-certificates
+```
+
+RedHat/CentOS系:
+```bash
+sudo cp certs/ca.crt /etc/pki/ca-trust/source/anchors/local-dev-ca.crt
+sudo update-ca-trust
+```
+
+macOS:
+```bash
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain certs/ca.crt
 ```
 
 ---
 
 ## 注意点
 
-- 本証明書は **自己署名証明書** のため、ブラウザでアクセス時に警告が表示される場合があります。  
-  信頼できるルート証明書ストアにインポートするか、開発用途に限定して利用してください。
-- 本番環境では必ず Let's Encrypt 等の正式な証明書を利用してください。
+- 本証明書は **ローカルCAによって署名された証明書** です。  
+  初回のみ `certs/ca.crt` をシステムに信頼させることで、すべてのドメイン証明書が自動的に信頼されます。
+- 開発用途に限定して利用してください。本番環境では必ず Let's Encrypt 等の正式な証明書を利用してください。
+- CA証明書（`ca.crt`）とCA秘密鍵（`ca.key`）は機密情報です。Gitリポジトリにコミットしないよう注意してください。
